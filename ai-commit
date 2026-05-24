@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""
+ai-commit: AI-powered git commit message generator
+Generates meaningful conventional commits from your staged changes.
+
+Uses local Ollama by default (free, private), falls back to any OpenAI-compatible API.
+
+Usage:
+    ai-commit                    # Generate & commit from staged changes
+    ai-commit --push             # Generate, commit & push
+    ai-commit --model <model>    # Use specific model
+    ai-commit --dry-run          # Preview without committing
+    ai-commit --help             # Full help
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+VERSION = "0.1.0"
+
+# ── Config ────────────────────────────────────────────────────────────
+DEFAULT_MODEL = "qwen2.5:0.5b"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+
+STYLES = {
+    "conventional": (
+        "Generate a conventional commit message (type(scope): description)\n"
+        "Types: feat, fix, docs, style, refactor, perf, test, chore, ci, build\n"
+        "Keep the subject under 72 chars. Body wraps at 72 chars."
+    ),
+    "short": "Generate a one-line commit message under 50 characters.",
+    "detailed": "Generate a detailed commit with subject, body, and footer. Subject under 72 chars.",
+}
+
+# ── Git helpers ────────────────────────────────────────────────────────
+
+def run_git(*args):
+    """Run a git command and return stdout."""
+    result = subprocess.run(["git"] + list(args), capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"⚠️  Git error: {result.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+    return result.stdout.strip()
+
+def get_staged_diff():
+    """Get the diff of staged changes."""
+    return run_git("diff", "--cached", "--no-color")
+
+def get_staged_files():
+    """Get list of staged files."""
+    files = run_git("diff", "--cached", "--name-only")
+    return files.split("\n") if files else []
+
+def has_staged_changes():
+    """Check if there are staged changes."""
+    diff = get_staged_diff()
+    return bool(diff.strip())
+
+def get_branch():
+    """Get current branch name."""
+    return run_git("rev-parse", "--abbrev-ref", "HEAD")
+
+def commit(message):
+    """Create a git commit with the given message."""
+    with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
+        f.write(message)
+        f.flush()
+        path = f.name
+    try:
+        result = subprocess.run(
+            ["git", "commit", "-F", path],
+            capture_output=True, text=True
+        )
+        if result.returncode != 0:
+            print(f"⚠️  Commit failed: {result.stderr.strip()}")
+            return False
+        print(f"✅  {result.stdout.strip()}")
+        return True
+    finally:
+        os.unlink(path)
+
+def amend_staged(message):
+    """Re-stage and amend the last commit."""
+    with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
+        f.write(message)
+        f.flush()
+        path = f.name
+    try:
+        run_git("commit", "--amend", "-F", path)
+        print("✅  Commit amended")
+        return True
+    finally:
+        os.unlink(path)
+
+# ── AI helpers ─────────────────────────────────────────────────────────
+
+def query_ollama(prompt, model, ollama_url, temperature=0.3):
+    """Query an Ollama model and return the response."""
+    import urllib.request
+    import urllib.error
+
+    data = json.dumps({
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "options": {
+            "temperature": temperature,
+            "num_predict": 300,
+        }
+    }).encode()
+
+    req = urllib.request.Request(
+        f"{ollama_url}/api/generate",
+        data=data,
+        headers={"Content-Type": "application/json"},
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            result = json.loads(resp.read().decode())
+            return result.get("response", "").strip()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            print(f"⚠️  Model '{model}' not found. Pull it: ollama pull {model}", file=sys.stderr)
+        else:
+            print(f"⚠️  Ollama error ({e.code}): {e.read().decode()[:200]}", file=sys.stderr)
+        return None
+    except Exception as e:
+        print(f"⚠️  Connection error: {e}", file=sys.stderr)
+        return None
+
+def query_api(prompt, api_url, api_key, model, temperature=0.3):
+    """Query an OpenAI-compatible API."""
+    import urllib.request
+    import urllib.error
+
+    data = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
+        "max_tokens": 300,
+    }).encode()
+
+    req = urllib.request.Request(
+        f"{api_url}/chat/completions",
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            result = json.loads(resp.read().decode())
+            return result["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        print(f"⚠️  API error: {e}", file=sys.stderr)
+        return None
+
+# ── Core logic ─────────────────────────────────────────────────────────
+
+def build_prompt(diff, files, branch, style, extra_context=None):
+    """Build the prompt for the AI model."""
+    files_str = "\n".join(f"- {f}" for f in files[:20])
+    if len(files) > 20:
+        files_str += f"\n- ... and {len(files) - 20} more"
+
+    diff_preview = diff[:3000]  # Limit diff length
+    if len(diff) > 3000:
+        diff_preview += "\n# ... (diff truncated)"
+
+    style_guide = STYLES.get(style, STYLES["conventional"])
+
+    prompt = f"""You are a commit message generator. Generate ONLY the commit message, nothing else.
+
+{style_guide}
+
+Context:
+- Branch: {branch}
+- Files changed ({len(files)}):
+{files_str}
+
+Git diff:
+```diff
+{diff_preview}
+```
+"""
+    if extra_context:
+        prompt += f"\nExtra context: {extra_context}\n"
+
+    prompt += "\nCommit message:"
+    return prompt
+
+def generate_commit_message(diff, files, branch, args):
+    """Generate a commit message using available AI backends."""
+    use_ollama = not args.api
+
+    if use_ollama:
+        model = args.model or DEFAULT_MODEL
+        ollama_url = os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL)
+        print(f"🤖  Generating with Ollama ({model})...")
+        result = query_ollama(
+            build_prompt(diff, files, branch, args.style, args.context),
+            model,
+            ollama_url,
+            args.temperature,
+        )
+    else:
+        api_url = args.api or os.environ.get("AI_API_URL")
+        api_key = args.key or os.environ.get("AI_API_KEY")
+        model = args.model or "deepseek-chat"
+
+        if not api_url or not api_key:
+            print("⚠️  API URL and key required. Set AI_API_URL and AI_API_KEY env vars.", file=sys.stderr)
+            return None
+
+        print(f"🤖  Generating with API ({model})...")
+        result = query_api(
+            build_prompt(diff, files, branch, args.style, args.context),
+            api_url,
+            api_key,
+            model,
+            args.temperature,
+        )
+
+    if not result:
+        return None
+
+    # Clean up the response - remove quotes and markdown code blocks
+    result = result.strip()
+    result = result.strip("`").strip()
+    if result.startswith("```"):
+        result = result.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    result = result.strip('"').strip("'")
+
+    return result
+
+def preview_and_edit(message):
+    """Let user preview and edit the commit message."""
+    while True:
+        print("\n" + "─" * 50)
+        print("📝  Proposed commit message:")
+        print("─" * 50)
+        print(message)
+        print("─" * 50)
+
+        choice = input("\nOptions: [y] accept  [e] edit  [r] regenerate  [q] quit: ").strip().lower()
+
+        if choice in ("y", ""):
+            return message
+        elif choice == "e":
+            import tempfile
+            editor = os.environ.get("EDITOR", "vim")
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+                f.write(message)
+                f.flush()
+                path = f.name
+            try:
+                subprocess.run([editor, path])
+                with open(path) as f:
+                    message = f.read().strip()
+            finally:
+                os.unlink(path)
+        elif choice == "r":
+            return None  # Signal to regenerate
+        elif choice == "q":
+            print("❌  Aborted.")
+            sys.exit(0)
+        else:
+            print("Invalid choice.")
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="ai-commit: AI-powered git commit message generator",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  ai-commit                         Generate & commit from staged changes
+  ai-commit --push                  Generate, commit & push
+  ai-commit --model llama3.2:3b     Use a specific Ollama model
+  ai-commit --style short           Short one-line message
+  ai-commit --amend                 Amend last commit with AI message
+  ai-commit --dry-run               Preview without committing
+
+Config via environment:
+  AI_API_URL     API endpoint (e.g. https://api.deepseek.com/v1)
+  AI_API_KEY     API key
+  OLLAMA_URL     Ollama URL (default: http://127.0.0.1:11434)
+        """,
+    )
+    parser.add_argument("--push", action="store_true", help="Push after commit")
+    parser.add_argument("--amend", action="store_true", help="Amend last commit")
+    parser.add_argument("--model", help="Model to use (default: qwen2.5:0.5b)")
+    parser.add_argument("--api", help="OpenAI-compatible API URL")
+    parser.add_argument("--key", help="API key")
+    parser.add_argument("--style", choices=list(STYLES.keys()), default="conventional",
+                       help="Commit message style (default: conventional)")
+    parser.add_argument("--context", help="Extra context about the changes")
+    parser.add_argument("--dry-run", action="store_true", help="Generate but don't commit")
+    parser.add_argument("--temperature", type=float, default=0.3, help="AI temperature (0-1)")
+    parser.add_argument("--version", action="store_true", help="Show version")
+
+    args = parser.parse_args()
+
+    if args.version:
+        print(f"ai-commit v{VERSION}")
+        sys.exit(0)
+
+    # Check if we're in a git repo
+    try:
+        run_git("rev-parse", "--git-dir")
+    except SystemExit:
+        print("⚠️  Not in a git repository.", file=sys.stderr)
+        sys.exit(1)
+
+    if args.amend:
+        # Use diff of last commit
+        diff = run_git("diff", "HEAD~1", "HEAD", "--no-color")
+        files_text = run_git("diff", "--name-only", "HEAD~1", "HEAD")
+        files = files_text.split("\n") if files_text else []
+    else:
+        # Check for staged changes
+        if not has_staged_changes():
+            # Auto-stage all changed files
+            changed = run_git("diff", "--name-only")
+            if changed:
+                print("📦  No staged changes. Staging all changed files...")
+                run_git("add", "-A")
+            else:
+                print("⚠️  No changes to commit.", file=sys.stderr)
+                sys.exit(1)
+        diff = get_staged_diff()
+        files = get_staged_files()
+
+    branch = get_branch()
+
+    # Generate
+    message = None
+    while message is None:
+        message = generate_commit_message(diff, files, branch, args)
+
+    if not message:
+        print("❌  Failed to generate commit message.", file=sys.stderr)
+        sys.exit(1)
+
+    # Preview / edit
+    message = preview_and_edit(message)
+    if message is None:
+        # Regenerate
+        message = generate_commit_message(diff, files, branch, args)
+        if not message:
+            sys.exit(1)
+
+    # Apply
+    if args.amend:
+        amend_staged(message)
+    elif args.dry_run:
+        print("\n✅  Dry run — no changes made.")
+        print(f"Branch: {branch}")
+        print(f"Message: {message}")
+    else:
+        if commit(message) and args.push:
+            print(f"📤  Pushing to origin/{branch}...")
+            run_git("push", "origin", branch)
+            print("✅  Pushed!")
+
+
+if __name__ == "__main__":
+    main()
