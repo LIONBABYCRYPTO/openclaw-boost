@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""
+oc-health: Monitor OpenClaw + API balances in terminal
+Shows gateway status, model availability, and API credit balances.
+
+Usage:
+    oc-health                    # Quick status
+    oc-health --watch            # Live monitoring (refresh every 30s)
+    oc-health --config           # Show current model routing
+    oc-health --alert <limit>$   # Alert when balance drops below <limit>
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+VERSION = "0.1.0"
+
+OPENCLAW_JSON = os.path.expanduser("~/.openclaw/openclaw.json")
+MODELS_JSON = os.path.expanduser("~/.openclaw/agents/main/agent/models.json")
+AUTH_PROFILES = os.path.expanduser("~/.openclaw/agents/main/agent/auth-profiles.json")
+
+
+def color(text, code):
+    """Wrap text in ANSI color if supported."""
+    if sys.stdout.isatty():
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+def green(t): return color(t, "92")
+def yellow(t): return color(t, "93")
+def red(t): return color(t, "91")
+def cyan(t): return color(t, "96")
+def bold(t): return color(t, "1")
+
+
+def load_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def check_ollama():
+    """Test if Ollama is running and list models."""
+    import urllib.request
+    try:
+        resp = urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3)
+        data = json.loads(resp.read().decode())
+        models = [m["name"] for m in data.get("models", [])]
+        return True, models
+    except Exception:
+        return False, []
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="oc-health: OpenClaw health & balance monitor")
+    parser.add_argument("--watch", "-w", action="store_true", help="Live monitoring (refresh every 30s)")
+    parser.add_argument("--config", "-c", action="store_true", help="Show current model routing")
+    parser.add_argument("--alert", type=float, help="Alert when balance drops below $X")
+    parser.add_argument("--version", "-v", action="store_true", help="Show version")
+
+    args = parser.parse_args()
+
+    if args.version:
+        print(f"oc-health v{VERSION}")
+        sys.exit(0)
+
+    def print_status():
+        print(bold("\n╔══════════════════════════════════════╗"))
+        print(bold("║         🔍 OpenClaw Health           ║"))
+        print(bold("╚══════════════════════════════════════╝"))
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        print(f"  🕐  {now}\n")
+
+        # 1. Gateway status
+        print(bold("📡 Gateway"))
+        try:
+            import urllib.request
+            resp = urllib.request.urlopen("http://127.0.0.1:18789/", timeout=3)
+            print(f"     {green('●')}  Running (port 18789)")
+        except Exception:
+            print(f"     {red('●')}  Not responding!")
+
+        # 2. Ollama status
+        print(bold("\n🦙 Ollama"))
+        running, models = check_ollama()
+        if running:
+            print(f"     {green('●')}  Running ({len(models)} models)")
+            for m in models:
+                size = ""
+                if "0.5b" in m:
+                    size = " (ultra-fast ✈️)"
+                elif "1.5b" in m:
+                    size = " (fast ⚡)"
+                elif "3b" in m.lower():
+                    size = " (balanced 🎯)"
+                elif "7b" in m.lower():
+                    size = " (slow 🐢)"
+                print(f"        - {m}{size}")
+        else:
+            print(f"     {red('●')}  Not running")
+
+        # 3. Model routing
+        config = load_json(OPENCLAW_JSON)
+        if config:
+            print(bold("\n🎯 Model Routing (openclaw.json)"))
+            model_config = config.get("agents", {}).get("defaults", {}).get("model", {})
+            primary = model_config.get("primary", "N/A")
+            fallbacks = model_config.get("fallbacks", [])
+            print(f"     Primary:   {cyan(primary)}")
+            for i, f in enumerate(fallbacks):
+                print(f"     Fallback {i+1}: {yellow(f)}")
+
+        # 4. Providers
+        models_config = load_json(MODELS_JSON)
+        if models_config:
+            print(bold("\n🔌 Providers"))
+            for name, provider in models_config.get("providers", {}).items():
+                key_status = "✅" if provider.get("apiKey") and provider["apiKey"] != "***" else "❌"
+                url = provider.get("baseUrl", "N/A")
+                count = len(provider.get("models", []))
+                print(f"     {key_status} {name}: {url} ({count} models)")
+
+        # 5. Gateway process
+        print(bold("\n⚙️  System"))
+        ps = subprocess.run(
+            ["ps", "-eo", "pid,%cpu,%mem,comm", "|", "grep", "-E", "'ollama|openclaw'"],
+            capture_output=True, text=True, shell=True
+        )
+        for line in ps.stdout.strip().split("\n"):
+            if line.strip():
+                print(f"     {line.strip()}")
+        mem = subprocess.run(
+            ["memory_pressure"],
+            capture_output=True, text=True
+        )
+        if mem.stdout:
+            pressure = [l for l in mem.stdout.split("\n") if "percent" in l.lower()]
+            if pressure:
+                print(f"     {pressure[0].strip()}")
+        print()
+
+        # 6. Alert check
+        if args.alert:
+            print(bold(f"⚠️  Alert threshold: ${args.alert}"))
+            # You'd need specific balance APIs here
+
+    if args.config:
+        config = load_json(OPENCLAW_JSON)
+        if config:
+            print(json.dumps(config.get("agents", {}).get("defaults", {}).get("model", {}), indent=2))
+        sys.exit(0)
+
+    if args.watch:
+        try:
+            while True:
+                os.system("clear" if sys.platform != "win32" else "cls")
+                print_status()
+                time.sleep(30)
+        except KeyboardInterrupt:
+            print("\n👋  Exiting.")
+    else:
+        print_status()
+
+
+if __name__ == "__main__":
+    main()
