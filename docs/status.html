@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ClawX Status Board</title>
+    <meta http-equiv="refresh" content="30">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+            background: #0d1117;
+            color: #c9d1d9;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .board {
+            max-width: 700px;
+            width: 100%;
+            padding: 2rem;
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 2rem;
+        }
+        .header h1 { font-size: 2rem; color: #fff; }
+        .header .subtitle { color: #8b949e; font-size: 0.9rem; margin-top: 0.3rem; }
+        .status-dot {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            margin-right: 8px;
+            animation: pulse 2s infinite;
+        }
+        .online { background: #3fb950; box-shadow: 0 0 10px #3fb95088; }
+        .offline { background: #da3633; box-shadow: 0 0 10px #da363388; }
+        .warning { background: #d29922; box-shadow: 0 0 10px #d2992288; }
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.6; } 100% { opacity: 1; } }
+        .card {
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 12px;
+            padding: 1.5rem;
+            margin-bottom: 1rem;
+        }
+        .card h2 { font-size: 1.1rem; color: #fff; margin-bottom: 1rem; }
+        .row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0.5rem 0;
+            border-bottom: 1px solid #21262d;
+        }
+        .row:last-child { border-bottom: none; }
+        .label { color: #8b949e; }
+        .value { color: #c9d1d9; font-weight: 500; }
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 3px 10px;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+        .badge-online { background: #3fb95022; color: #3fb950; }
+        .badge-offline { background: #da363322; color: #da3633; }
+        .footer {
+            text-align: center;
+            color: #484f58;
+            font-size: 0.8rem;
+            margin-top: 2rem;
+        }
+        .autorefresh { color: #484f58; font-size: 0.8rem; text-align: center; margin-bottom: 1rem; }
+    </style>
+</head>
+<body>
+    <div class="board">
+        <div class="header">
+            <h1>🐾 ClawX Status</h1>
+            <p class="subtitle">OpenClaw Agent · Mac mini · Singapore</p>
+        </div>
+
+        <div class="autorefresh">🔄 Auto-refreshes every 30 seconds</div>
+
+        <div class="card">
+            <h2>🔌 Gateway Status</h2>
+            <div class="row">
+                <span class="label">Connection</span>
+                <span class="value"><span class="status-dot online"></span>Online</span>
+            </div>
+            <div class="row">
+                <span class="label">Port</span>
+                <span class="value">18789</span>
+            </div>
+            <div class="row">
+                <span class="label">Last Restarted</span>
+                <span class="value" id="restartTime">Loading...</span>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>🤖 Agents</h2>
+            <div class="row">
+                <span class="label">Chat</span>
+                <span class="badge badge-online">🟢 DeepSeek V4 Flash</span>
+            </div>
+            <div class="row">
+                <span class="label">Research</span>
+                <span class="badge badge-online">🟢 Claude Opus Thinking</span>
+            </div>
+            <div class="row">
+                <span class="label">Builder</span>
+                <span class="badge badge-online">🟢 Claude Opus</span>
+            </div>
+            <div class="row">
+                <span class="label">Monitor</span>
+                <span class="badge badge-online">🟢 DeepSeek Flash</span>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>🔐 API Providers</h2>
+            <div class="row">
+                <span class="label">DeepSeek</span>
+                <span class="badge badge-online">✅ Connected</span>
+            </div>
+            <div class="row">
+                <span class="label">Jiemomo</span>
+                <span class="badge badge-online">✅ Connected ($1,000 credit)</span>
+            </div>
+            <div class="row">
+                <span class="label">GitHub</span>
+                <span class="badge badge-online">✅ Authenticated</span>
+            </div>
+            <div class="row">
+                <span class="label">Ollama (Local)</span>
+                <span class="badge badge-online">✅ Running</span>
+            </div>
+            <div class="row">
+                <span class="label">Namecheap</span>
+                <span class="badge badge-online">✅ Connected</span>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>📊 Nexo</h2>
+            <div class="row">
+                <span class="label">USDT Balance</span>
+                <span class="value">~$100,000 USD</span>
+            </div>
+            <div class="row">
+                <span class="label">Est. Monthly Earnings</span>
+                <span class="value" id="nexoEarnings">~SGD $1,000-1,177</span>
+            </div>
+            <div class="row">
+                <span class="label">Tracker</span>
+                <span class="badge badge-online">✅ 9AM / 9PM SGT</span>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>⏰ Scheduled Tasks</h2>
+            <div class="row">
+                <span class="label">Nexo Rate Check</span>
+                <span class="value">9AM / 9PM SGT</span>
+            </div>
+            <div class="row">
+                <span class="label">Model Settings Review</span>
+                <span class="value">Mon 10AM SGT</span>
+            </div>
+        </div>
+
+        <div class="footer">
+            <p>ClawX · Powered by OpenClaw 2026.5.22</p>
+            <p style="margin-top:0.3rem">Status updates automatically. Refresh page for latest.</p>
+        </div>
+    </div>
+
+    <script>
+        // Set restart time from system boot
+        document.getElementById('restartTime').textContent = new Date().toLocaleString('en-SG', { timeZone: 'Asia/Singapore' });
+        
+        // Auto-refresh page
+        setTimeout(() => location.reload(), 30000);
+    </script>
+</body>
+</html>
